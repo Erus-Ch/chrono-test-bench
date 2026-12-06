@@ -1,2 +1,3 @@
 include environment.yml
 recursive-include tests *.py
+recursive-include docs *.md

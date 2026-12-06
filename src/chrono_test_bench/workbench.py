@@ -14,19 +14,19 @@ from tkinter import filedialog, messagebox, ttk
 
 import numpy as np
 
+from .batch import MANIFEST, beam_example, load_study
 from .i18n import set_language, tr
-from .project import (AXES, CONTROLS, MODES, Results, atomic_write, available_cpus,
+from .project import (AXES, CONTROLS, METRICS, MODES, Results, atomic_write, available_cpus,
                       default_project, default_test, export_csv, initial_pose, load_project,
                       load_results, save_project, save_results, validate_project)
 from .views import FONT, MONO, ResultPlot, SpecimenView
+from .study_view import StudyWindow
 
 BG, PANEL, FIELD = "#edf2f6", "#f7f9fb", "#ffffff"
 BORDER, INK, MUTED = "#d3dfe8", "#24394c", "#617789"
 ACTIVE, LINK = "#d9eaf2", "#165e82"
 INTEGRATORS = {"implicit_euler": 'Linearized implicit Euler', "hht": 'HHT (automatic substeps)'}
 AXIAL = {"fixed": 'Fixed initial span', "force": 'Axial force control'}
-METRICS = {2: ('Axial displacement', "mm"), 3: ('Transverse displacement', "mm"), 4: ('End rotation', "°"),
-           5: ('Applied force', "N"), 6: ('Applied moment', "N·m")}
 TARGETS = {"stretch": {"displacement": .6, "force": 30.},
            "twist": {"angle": 24., "moment": .4},
            "bend": {"angle": 25., "moment": .6, "force": .5}}
@@ -47,6 +47,7 @@ class Workbench:
         self.fields = {}
         self.bound_widgets = []
         self.process = None
+        self.study_window = None
         self.paused = False
         self.stopping = False
         self.status = ""
@@ -65,7 +66,9 @@ class Workbench:
         if path:
             try:
                 path = Path(path).expanduser().resolve()
-                if path.suffix.lower() == ".npz":
+                if path.name == MANIFEST or path.is_dir():
+                    self.open_study_path(path)
+                elif path.suffix.lower() == ".npz":
                     self.set_result(load_results(path), path)
                 else:
                     self.set_project(load_project(path), path)
@@ -93,6 +96,12 @@ class Workbench:
         return language, threads
 
     def settings_dialog(self):
+        if self.study_window:
+            if self.study_window.runner:
+                self.status_text.set(tr("Finish the active study before changing settings."))
+                self.study_window.lift()
+                return
+            self.study_window.close()
         if self.process:
             return
         dialog = tk.Toplevel(self.root)
@@ -247,7 +256,7 @@ class Workbench:
         header.pack(fill="x")
         nameplate = tk.Frame(header, bg=PANEL)
         nameplate.pack(side="left", padx=15, pady=7)
-        self.label(nameplate, "Project Chrono", size=13, bold=True).pack(side="left")
+        self.label(nameplate, tr("Chrono Test Bench"), size=13, bold=True).pack(side="left")
         self.engine_label = tk.StringVar(value="PyChrono")
         try:
             from .solver import engine_version
@@ -258,6 +267,8 @@ class Workbench:
             side="right", padx=16)
         self.settings_button = ttk.Button(header, text=tr('Settings…'), command=self.settings_dialog)
         self.settings_button.pack(side="right", pady=4)
+        self.study_button = ttk.Button(header, text=tr("Study…"), command=self.open_study)
+        self.study_button.pack(side="right", pady=4, padx=6)
         self.separator(self.root)
         toolbar = tk.Frame(self.root, bg=BG)
         toolbar.pack(fill="x", padx=13, pady=7)
@@ -364,7 +375,11 @@ class Workbench:
                    (tr('Quit'), self.close, "")],
             tr('Examples'): [(tr('Rectangular beam · Tension'), lambda: self.open_example("stretch"), ""),
                    (tr('Rectangular beam · Torsion'), lambda: self.open_example("twist"), ""),
-                   (tr('Rectangular beam · Bending'), lambda: self.open_example("bend"), "")],
+                   (tr('Rectangular beam · Bending'), lambda: self.open_example("bend"), ""),
+                   (tr("Cantilever convergence · 3 × 3"), lambda: self.open_study(convergence=True, example=True), "")],
+            tr('Studies'): [(tr("New parameter sweep…"), self.open_study, ""),
+                   (tr("New convergence study…"), lambda: self.open_study(convergence=True), ""),
+                   (tr("Open study…"), self.choose_study, "")],
             tr('View'): [(tr('Fit view'), lambda: self.view.fit(), "Home"),
                    (tr('Show reference line'), self.toggle_reference, ""), (tr('Show node centers'), self.toggle_nodes, "")],
             tr('Help'): [(tr('Controls'), self.help, ""), (tr('Solver log'), self.show_log, "")],
@@ -721,6 +736,42 @@ class Workbench:
         if self.allow_switch():
             self.set_project(default_project(name, self.default_threads))
 
+    def study_available(self):
+        if self.process:
+            self.status_text.set(tr("Finish the single run before starting a study."))
+            return False
+        if self.study_window:
+            if self.study_window.runner:
+                self.study_window.lift()
+                return False
+            self.study_window.close()
+        return True
+
+    def open_study(self, convergence=False, example=False):
+        if not self.study_available():
+            return
+        try:
+            project = beam_example() if example else self.form()
+            self.study_window = StudyWindow(self, project, convergence=convergence)
+        except ValueError as error:
+            self.alert(tr("Check the input values"), error)
+
+    def choose_study(self):
+        path = filedialog.askopenfilename(parent=self.root, title=tr("Open study…"),
+                                           filetypes=[(tr("Study manifest"), MANIFEST)])
+        if path:
+            try:
+                self.open_study_path(Path(path))
+            except (OSError, ValueError) as error:
+                self.alert(tr("Cannot open file"), error)
+
+    def open_study_path(self, path):
+        if not self.study_available():
+            return
+        study = load_study(path)
+        directory = path if path.is_dir() else path.parent
+        self.study_window = StudyWindow(self, study["project"], directory=directory)
+
     def open_file(self):
         if self.process:
             return
@@ -731,7 +782,9 @@ class Workbench:
             return
         try:
             path = Path(path)
-            if path.suffix.lower() == ".npz":
+            if path.name == MANIFEST:
+                self.open_study_path(path)
+            elif path.suffix.lower() == ".npz":
                 self.set_result(load_results(path), path)
             else:
                 self.set_project(load_project(path), path)
@@ -786,6 +839,10 @@ class Workbench:
 
     def run(self):
         if self.process:
+            return
+        if self.study_window and self.study_window.runner:
+            self.status_text.set(tr("Finish the active study before starting a single run."))
+            self.study_window.lift()
             return
         try:
             project = self.form()
@@ -855,6 +912,7 @@ class Workbench:
         self.pause_button.configure(state="normal" if running else "disabled", text=tr('Pause'))
         self.stop_button.configure(state="normal" if running else "disabled")
         self.settings_button.configure(state=enabled)
+        self.study_button.configure(state=enabled)
         for button in self.mode_buttons.values():
             button.configure(state=enabled)
         for widget, state in self.bound_widgets:
@@ -949,6 +1007,8 @@ class Workbench:
         p = self.run_project if self.process else (self.data.project if self.data else self.project)
         control, mode = p["test"]["control"], p["test"]["mode"]
         metrics = METRICS.copy()
+        if not self.process and self.data:
+            metrics = {index: value for index, value in metrics.items() if index < self.data.rows.shape[1]}
         if control in ("displacement", "angle"):
             metrics[5 if control == "displacement" else 6] = (
                 tr('Actuator force') if control == "displacement" else tr('Actuator moment'),
@@ -1101,6 +1161,10 @@ class Workbench:
         messagebox.showerror(title, str(error), parent=self.root)
 
     def close(self):
+        if self.study_window and self.study_window.runner:
+            self.study_window.close()
+            self.study_window.lift()
+            return
         if self.process:
             if not messagebox.askyesno(tr('End run'), tr('Stop the current run and quit?'), parent=self.root):
                 return

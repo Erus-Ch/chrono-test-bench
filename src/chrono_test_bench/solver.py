@@ -13,7 +13,7 @@ import numpy as np
 import pychrono as ch
 
 from .i18n import tr
-from .project import AXES, available_cpus, initial_pose, validate_project
+from .project import AXES, Results, available_cpus, initial_pose, validate_project
 
 V = ch.ChVector3d
 
@@ -117,12 +117,14 @@ class Simulation:
         builder.BuildBeam(self.mesh, section, int(beam["elements"]),
                           V(0, 0, 0), V(beam["length_mm"]/1000, 0, 0), V(0, 1, 0))
         self.nodes = list(builder.GetLastBeamNodes())
-        self.nodes[0].SetFixed(True)
         self.mesh.SetAutomaticGravity(self.settings["gravity"])
         self.system.Add(self.mesh)
         self.base = ch.ChBody()
         self.base.SetFixed(True)
         self.system.AddBody(self.base)
+        self.clamp = ch.ChLinkMateFix()
+        self.clamp.Initialize(self.nodes[0], self.base, ch.ChFramed(self.nodes[0].GetPos()))
+        self.system.AddLink(self.clamp)
         self.tip = ch.ChBody()
         # A lightweight end fixture transfers wrench and motion to the end node.
         end_mass = beam["density"] * beam["length_mm"] * beam["width_mm"] * beam["height_mm"]
@@ -178,9 +180,13 @@ class Simulation:
             force = move
         else:
             moment = move
+        reaction = self.clamp.GetReaction1()
+        clamp_rotation = self.clamp.GetFrame1Abs().GetRot()
+        root_force = array(clamp_rotation.Rotate(reaction.force))
+        root_moment = array(clamp_rotation.Rotate(reaction.torque))
         row = [time, self.from_si(move), 1000 * (shift @ self.axis),
                1000 * (shift @ self.transverse), angle, force, moment,
-               0]
+               0, root_force @ self.axis, root_force @ self.transverse, root_moment @ self.direction]
         if not np.isfinite(states).all() or not np.isfinite(row).all():
             raise RuntimeError(tr('The solution became nonfinite at t = {0:.5f} s.').format(time))
         return row, states
@@ -237,6 +243,18 @@ class Simulation:
             if abs(measured-row[1]) > tolerance:
                 return tr('Completed with tracking error: {0:.4g}').format(abs(measured - row[1]))
         return 'Completed'
+
+
+def solve_project(project):
+    simulation = Simulation(project)
+    rows, poses = [], []
+
+    def record(row, pose):
+        rows.append(row)
+        poses.append(pose)
+
+    status = simulation.run(record)
+    return Results(simulation.project, np.asarray(rows), np.asarray(poses), status)
 
 
 def worker():

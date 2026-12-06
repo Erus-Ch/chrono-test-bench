@@ -12,7 +12,7 @@ The release was verified on Linux x86-64 with Python 3.12 and PyChrono 9.0.1. Co
    ```sh
    conda env create -f environment.yml
    conda activate chrono-test-bench
-   python -m pip install ./chrono_test_bench-0.1.0-py3-none-any.whl
+   python -m pip install ./chrono_test_bench-0.2.0-py3-none-any.whl
    chrono-test-bench
    ```
 
@@ -30,6 +30,16 @@ Choose a rectangular-beam example from **Examples** or open a `.chrono.json` pro
 
 Use **Run** (F5) to solve, **Pause** (F6) to pause or resume, and **Stop** to retain the samples collected so far. Drag the 3D view to orbit, right-drag to pan, scroll to zoom, or press Home to fit. The timeline and curve cursor select the same result frame. Save the project for repeat runs. Export NPZ for replay and CSV for analysis.
 
+## Parameter studies
+
+- **Study…** takes a snapshot of the current project. In **Parameter sweep**, choose one or two parameters and enter comma-separated values. Two parameters generate every combination. The CPU budget is shared by all active cases. For example, a budget of 6 and 2 threads per case runs up to 3 cases at once.
+- Use **Examples → Cantilever convergence · 3 × 3** to set up a 0.5 N transverse-force test with 10, 20 and 40 elements and nominal steps of 1, 0.5 and 0.25 ms. **Studies → New convergence study…** uses your current project with editable mesh sizes and time steps.
+- **Run study** creates a dedicated results folder under the folder you choose. Use Ctrl or Shift in the case table to choose curves. Plot responses against time, command, displacement or rotation. In convergence mode, **Difference from finest** subtracts the finest case on the time axis by interpolating it at each selected case's output times.
+- **Final value** reports the signed last sample. **Sampled peak |value|** reports the largest absolute value among saved samples. **Finest Δ %** compares with the finest mesh and smallest step, **Mesh Δ %** with the next finer mesh at the same step, and **Step Δ %** with the next smaller step at the same mesh. The denominator is the absolute value of the corresponding reference. If it is zero, the percentage is blank and the absolute difference is available in CSV.
+- **Stop after active cases** cancels queued cases and lets active solvers finish. **Resume / Retry** continues queued work and reruns failed, cancelled or warning cases. Open the folder's `study.json` to resume or compare existing curves. Select one row and choose **Open selected case** to inspect its 3D trajectory.
+
+Each study keeps a project snapshot, per-case solver logs and NPZ trajectories, and a `summary.csv`. Convergence studies also include `convergence.csv` with absolute and relative differences for each metric. A missing or flagged reference leaves the corresponding comparison blank. The finest run is a numerical reference for this test.
+
 ## Command line
 
 The same solver can run from a shell without a display. Here is a complete example:
@@ -42,11 +52,23 @@ chrono-test-bench gui beam.npz
 
 The example command also accepts `stretch` and `twist`. The CPU thread count and all load settings travel with the project and the NPZ export.
 
+```sh
+chrono-test-bench sweep beam.chrono.json --param test.target=10,15,20 --output angle-sweep --cpu-budget 2
+chrono-test-bench converge --mesh 10,20,40 --dt-ms 1,0.5,0.25 --output cantilever-3x3 --cpu-budget 2
+chrono-test-bench gui cantilever-3x3/study.json
+# To resume an interrupted or partially failed study:
+chrono-test-bench resume cantilever-3x3
+```
+
+The `converge` command uses the generic transverse-force cantilever when no project is supplied. The program returns a nonzero status for an incomplete study so it can be used in scripts.
+
 ## Model and results
 
 The specimen is an elastic rectangular section modeled with 3D corotational Euler–Bernoulli elements and a fixed root. The two integration options are linearized implicit Euler and HHT with automatic substeps. Gravity and load or motion commands use a smooth ramp, followed by a hold. The plotted drive force or moment is the actuator reaction under prescribed motion and the applied value under load control. [Chrono FEA elements](https://api.projectchrono.org/9.0.0/manual_fea_elements.html)
 
 The thread setting is passed to Chrono and Eigen. Speed depends on the model size and on which parts of the solver can run in parallel. [Chrono threading API](https://api.projectchrono.org/9.0.0/classchrono_1_1_ch_system.html)
+
+Version 0.2 adds the reaction measured at the fixed root, projected onto the specimen axes. These channels are distinct from the applied force or moment. Version 0.1 NPZ files remain readable. [Chrono reaction wrench API](https://api.projectchrono.org/9.0.0/classchrono_1_1_ch_link.html)
 
 The supported geometry in this release is a parameterized rectangular beam. Use the beam length, section and material settings to build a model. Projects use `.chrono.json`, and portable replay files use NPZ. STEP, STL and arbitrary multibody assemblies require a separate importer.
 
@@ -58,4 +80,4 @@ In the Conda environment, install the application and run:
 python -m unittest discover -s tests -v
 ```
 
-The checks cover file round trips, invalid input, installed command behavior, and solver comparisons for all three loading modes. Solver checks are skipped when PyChrono is unavailable.
+The checks cover file round trips, invalid input, installed command behavior, sweep planning and retry, comparison references, and solver checks for all three loading modes. Solver checks are skipped when PyChrono is unavailable. The [v0.2 cantilever verification](docs/validation-v0.2.0.md) records the complete 3 × 3 outcome.

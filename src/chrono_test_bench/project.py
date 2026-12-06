@@ -12,7 +12,8 @@ import numpy as np
 from .i18n import tr
 
 FORMAT = "chrono-workbench/1"
-RESULT_FORMAT = "chrono-workbench-results/1"
+LEGACY_RESULT_FORMAT = "chrono-workbench-results/1"
+RESULT_FORMAT = "chrono-workbench-results/2"
 MODES = {"stretch": 'Tension', "twist": 'Torsion', "bend": 'Bending'}
 CONTROLS = {"stretch": {"displacement": ('Axial displacement', "mm"), "force": ('Axial force', "N")},
             "twist": {"angle": ('End rotation', "°"), "moment": ('Torque', "N·m")},
@@ -20,8 +21,13 @@ CONTROLS = {"stretch": {"displacement": ('Axial displacement', "mm"), "force": (
                      "moment": ('Bending moment', "N·m")}}
 AXES = {name: sign * np.eye(3)[axis] for axis, letter in enumerate("XYZ")
         for name, sign in ((f"+{letter}", 1), (f"−{letter}", -1))}
-COLUMNS = ("time_s", "command", "axial_mm", "transverse_mm",
-           "angle_deg", "drive_force_N", "drive_moment_Nm", "contacts")
+LEGACY_COLUMNS = ("time_s", "command", "axial_mm", "transverse_mm",
+                  "angle_deg", "drive_force_N", "drive_moment_Nm", "contacts")
+COLUMNS = (*LEGACY_COLUMNS, "root_axial_N", "root_transverse_N", "root_moment_Nm")
+METRICS = {2: ("Axial displacement", "mm"), 3: ("Transverse displacement", "mm"),
+           4: ("End rotation", "°"), 5: ("Drive force", "N"), 6: ("Drive moment", "N·m"),
+           8: ("Root axial reaction", "N"), 9: ("Root transverse reaction", "N"),
+           10: ("Root reaction moment", "N·m")}
 COMMAND_UNITS = {"angle": "deg", "displacement": "mm", "force": "N", "moment": "Nm"}
 
 
@@ -160,7 +166,7 @@ class Results:
     def validate(self):
         validate_project(self.project)
         count = len(initial_pose(self.project))
-        if (self.rows.ndim != 2 or self.rows.shape[1] != len(COLUMNS)
+        if (self.rows.ndim != 2 or self.rows.shape[1] not in (len(LEGACY_COLUMNS), len(COLUMNS))
                 or self.poses.shape != (len(self.rows), count, 7) or not len(self.rows)
                 or not np.isfinite(self.rows).all() or not np.isfinite(self.poses).all()
                 or self.rows[0, 0] < 0 or (np.diff(self.rows[:, 0]) <= 0).any()
@@ -172,12 +178,13 @@ class Results:
 def save_results(path, results):
     results.validate()
     project = json.dumps(results.project, ensure_ascii=False, allow_nan=False)
+    result_format = RESULT_FORMAT if results.rows.shape[1] == len(COLUMNS) else LEGACY_RESULT_FORMAT
     atomic_write(path, lambda stream: np.savez_compressed(
-        stream, format=RESULT_FORMAT, project=project, status=results.status,
+        stream, format=result_format, project=project, status=results.status,
         samples=results.rows, poses=results.poses), binary=True)
 
 
-def load_results(path):
+def read_results(path, include_poses=True):
     try:
         with Path(path).open("rb") as stream:
             with ZipFile(stream) as archive:
@@ -188,24 +195,37 @@ def load_results(path):
             with np.load(stream, allow_pickle=False) as data:
                 if not {"format", "project", "samples", "poses", "status"} <= set(data.files):
                     raise ValueError(tr('Select a results NPZ exported by the workbench.'))
-                if str(data["format"]) != RESULT_FORMAT:
+                result_format = str(data["format"])
+                if result_format not in (LEGACY_RESULT_FORMAT, RESULT_FORMAT):
                     raise ValueError(tr('Unsupported result file version.'))
-                result = Results(json.loads(str(data["project"])), data["samples"],
-                                 data["poses"], str(data["status"]))
+                project = validate_project(json.loads(str(data["project"])))
+                rows = data["samples"]
+                columns = COLUMNS if result_format == RESULT_FORMAT else LEGACY_COLUMNS
+                if (rows.ndim != 2 or rows.shape[1] != len(columns) or not len(rows)
+                        or rows.dtype.kind not in "fiu" or not np.isfinite(rows).all()
+                        or rows[0, 0] < 0 or (np.diff(rows[:, 0]) <= 0).any()):
+                    raise ValueError(tr('Invalid result times, samples or specimen poses.'))
+                if not include_poses:
+                    return project, rows
+                result = Results(project, rows, data["poses"], str(data["status"]))
     except (BadZipFile, EOFError) as error:
         raise ValueError(tr('The result file is incomplete or damaged.')) from error
     return result.validate()
 
 
+def load_results(path):
+    return read_results(path)
+
+
 def export_csv(path, results):
     results.validate()
     unit = COMMAND_UNITS[results.project["test"]["control"]]
-    columns = tuple("command_"+unit if key == "command" else key for key in COLUMNS)
+    fields = COLUMNS[:results.rows.shape[1]]
+    columns = tuple("command_"+unit if key == "command" else key for key in fields)
 
     def write_csv(stream):
         writer = csv.writer(stream)
         writer.writerow(columns)
-        for row in results.rows:
-            writer.writerow([*row[:-1], int(row[-1]) if row[-1] >= 0 else ""])
+        writer.writerows(results.rows)
 
     atomic_write(path, write_csv)

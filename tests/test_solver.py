@@ -38,6 +38,12 @@ class SolverTests(unittest.TestCase):
         angle = math.degrees(.6 * .3 / (2.4e9 * second_moment))
         self.assertAlmostEqual(response[-1, 4], angle, delta=.02)
 
+    def test_bending_reaction_at_clamp(self):
+        response = self.solve("bend", control="force", target=.5)
+        self.assertAlmostEqual(response[-1, 5], +.5, places=6)
+        self.assertAlmostEqual(response[-1, 9], -.5, places=6)
+        self.assertAlmostEqual(response[-1, 10], -.15, delta=2e-5)
+
     def test_noncommensurate_sampling_does_not_drift(self):
         from chrono_test_bench.solver import Simulation
 

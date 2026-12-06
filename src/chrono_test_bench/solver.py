@@ -180,10 +180,10 @@ class Simulation:
         builder = fea.ChBuilderBeamEuler()
         builder.BuildBeam(self.mesh, section, int(beam["elements"]),
                           V(0, 0, 0), V(beam["length_mm"]/1000, 0, 0), V(0, 1, 0))
-        # Index the SWIG vector so its C++ iterator does not throw at exhaustion
-        # on the Apple Silicon PyChrono build.
-        nodes = builder.GetLastBeamNodes()
-        self.nodes = [nodes[index] for index in range(len(nodes))]
+        # Keep the owner of the indexed SWIG node handles for the simulation's lifetime.
+        # Indexing avoids the C++ iterator's exhaustion exception on Apple Silicon.
+        self.beam_nodes = fea.vector_ChNodeFEAxyzrot(builder.GetLastBeamNodes())
+        self.nodes = [self.beam_nodes[index] for index in range(len(self.beam_nodes))]
         self.mesh.SetAutomaticGravity(self.settings["gravity"])
         self.system.Add(self.mesh)
         self.base = ch.ChBody()

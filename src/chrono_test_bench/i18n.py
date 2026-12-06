@@ -263,3 +263,25 @@ ZH_CN.update({
     "Young's modulus (MPa)": "杨氏模量 (MPa)",
     "{0} thread(s) per case": "每个工况 {0} 个线程",
 })
+
+ZH_CN.update({
+    "Axes…": "坐标轴…",
+    "Chart axes": "图表坐标轴",
+    "Axis": "坐标轴",
+    "Scale": "刻度",
+    "Range": "范围",
+    "Minimum": "最小值",
+    "Maximum": "最大值",
+    "Linear": "线性",
+    "Log": "对数",
+    "Auto": "自动",
+    "Manual": "手动",
+    "Reset axes": "恢复默认",
+    "Choose Linear or Log.": "请选择线性或对数刻度。",
+    "Enter a finite minimum below the maximum.": "请输入有效的最小值和最大值，且最小值应更小。",
+    "Enter numeric limits.": "请输入数字。",
+    "Log limits must be greater than zero.": "对数轴的范围必须大于零。",
+    "Enter limits in the displayed units. Log displays positive values only.": "范围数值使用图中的单位。对数轴只显示正值。",
+    "No points are positive on the selected log axes.": "当前数据在所选对数轴上没有可绘制的正值。",
+    "Hidden by log scale: {0}": "对数轴已隐藏 {0} 个点",
+})

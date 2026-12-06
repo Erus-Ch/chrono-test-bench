@@ -1,6 +1,6 @@
 # Chrono Test Bench
 
-Chrono Test Bench is a native desktop application for tension, torsion, and bending simulations of a rectangular cantilever. It uses Project Chrono for finite-element dynamics and Tk for the desktop interface. The app is independently maintained.
+Chrono Test Bench is a native desktop application for tension, torsion, and bending simulations of a rectangular cantilever. It uses Project Chrono for finite-element dynamics, Tk for the desktop interface and Matplotlib for response plots. The app is independently maintained.
 
 ## Install
 
@@ -12,7 +12,7 @@ The release was verified on Linux x86-64 with Python 3.12 and PyChrono 9.0.1. Co
    ```sh
    conda env create -f environment.yml
    conda activate chrono-test-bench
-   python -m pip install ./chrono_test_bench-0.2.0-py3-none-any.whl
+   python -m pip install ./chrono_test_bench-0.2.1-py3-none-any.whl
    chrono-test-bench
    ```
 
@@ -29,6 +29,8 @@ Choose a rectangular-beam example from **Examples** or open a `.chrono.json` pro
 | Bending | End rotation, bending moment, or transverse force in XY or XZ |
 
 Use **Run** (F5) to solve, **Pause** (F6) to pause or resume, and **Stop** to retain the samples collected so far. Drag the 3D view to orbit, right-drag to pan, scroll to zoom, or press Home to fit. The timeline and curve cursor select the same result frame. Save the project for repeat runs. Export NPZ for replay and CSV for analysis.
+
+In **Axes…**, the horizontal and vertical axes each have **Linear** and **Log** scales and an **Auto** or **Manual** range. Enter manual limits in the displayed units. **Reset axes** restores the defaults, then **Apply** updates the plot. A log axis skips nonpositive points and leaves gaps where they occur. The same controls are available on parameter-study overlays. [Matplotlib log scales](https://matplotlib.org/stable/gallery/scales/log_demo.html)
 
 ## Parameter studies
 
@@ -70,7 +72,7 @@ The thread setting is passed to Chrono and Eigen. Speed depends on the model siz
 
 Version 0.2 adds the reaction measured at the fixed root, projected onto the specimen axes. These channels are distinct from the applied force or moment. Version 0.1 NPZ files remain readable. [Chrono reaction wrench API](https://api.projectchrono.org/9.0.0/classchrono_1_1_ch_link.html)
 
-The supported geometry in this release is a parameterized rectangular beam. Use the beam length, section and material settings to build a model. Projects use `.chrono.json`, and portable replay files use NPZ. STEP, STL and arbitrary multibody assemblies require a separate importer.
+The supported geometry in this release is a parameterized rectangular beam. Use the beam length, section and material settings to build a model. The 3D beam surface visualizes the finite-element solution. Under sufficiently large deformations, parts of that surface can cross because the model enforces beam and fixture constraints without beam self-contact. Projects use `.chrono.json`, and portable replay files use NPZ. STEP, STL and arbitrary multibody assemblies require a separate importer.
 
 ## Run the checks
 

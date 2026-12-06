@@ -441,9 +441,11 @@ class Workbench:
         self.separator(center)
         chart_header = tk.Frame(center, bg=PANEL)
         chart_header.pack(fill="x")
+        self.axes_button = ttk.Button(chart_header, text=tr("Axes…"),
+                                      command=lambda: self.plot.edit_axes(self.plot.schedule))
+        self.axes_button.pack(side="right", padx=(3, 7), pady=3)
         self.label(chart_header, tr('Response'), bold=True, anchor="w", padx=11, pady=7).pack(side="left")
         self.sample_values = tk.StringVar()
-        self.label(chart_header, variable=self.sample_values, fg=LINK, size=9).pack(side="right", padx=9)
         self.x_menu = ttk.Combobox(chart_header, state="readonly", width=8, values=(tr('Time'), tr('Load response')))
         self.x_menu.current(0)
         self.x_menu.pack(side="left", padx=(6, 4), pady=4)
@@ -451,6 +453,7 @@ class Workbench:
         self.y_menu = ttk.Combobox(chart_header, state="readonly", width=19)
         self.y_menu.pack(side="left", padx=2, pady=4)
         self.y_menu.bind("<<ComboboxSelected>>", self.plot_settings)
+        self.label(chart_header, variable=self.sample_values, fg=LINK, size=9).pack(side="right", padx=5)
         self.plot = ResultPlot(center, self.seek)
         self.plot.pack(fill="x")
 

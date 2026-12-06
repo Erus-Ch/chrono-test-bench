@@ -11,7 +11,7 @@ from .batch import (AXES, DEFAULT_GRID, HAS_RESULTS, MANIFEST, MESH, STEP, Batch
                     metric_value, result_path, values_from_text)
 from .i18n import tr
 from .project import COMMAND_UNITS, CONTROLS, METRICS, available_cpus, load_results, read_results
-from .views import FONT, MONO, PLOT_BG, PLOT_GRID, PLOT_TEXT, ticks
+from .plotting import ResponseChart
 
 COLORS = ("#206e9d", "#a85b15", "#48825e", "#925084", "#2c8390",
           "#a84452", "#405cac", "#7a6839", "#252e40")
@@ -22,67 +22,15 @@ def format_value(value, digits=8):
     return "—" if value is None else f"{value:.{digits}g}"
 
 
-class OverlayPlot(tk.Canvas):
+class OverlayPlot(ResponseChart):
     def __init__(self, owner):
-        super().__init__(owner, bg=PLOT_BG, highlightthickness=0)
+        super().__init__(owner, height=250)
         self.curves = []
-        self.xlabel = self.ylabel = ""
         self.empty_message = tr("Select completed cases to overlay their responses.")
-        self.bind("<Configure>", lambda _: self.draw())
 
     def draw(self):
-        self.delete("all")
-        width, height = self.winfo_width(), self.winfo_height()
-        left, right, top, bottom = 85, width-24, 27, height-38
-        if right-left < 50 or bottom-top < 40:
-            return
-        if not self.curves:
-            self.create_text(width/2, height/2, text=self.empty_message, fill=PLOT_TEXT, font=(FONT, 10))
-            return
-        axis_ticks = []
-        for axis, count in ((0, 6), (1, 4)):
-            minimum = min(np.min(curve[axis]) for curve in self.curves)
-            maximum = max(np.max(curve[axis]) for curve in self.curves)
-            scale = max(abs(minimum), abs(maximum))
-            # A perfectly flat trace still needs meaningful tick spacing.
-            if maximum-minimum <= max(1e-14, scale*1e-12):
-                padding = max(1e-12, .05*scale)
-                minimum, maximum = minimum-padding, maximum+padding
-            axis_ticks.append(ticks(minimum, maximum, count))
-        xticks, yticks = axis_ticks
-
-        def xpixel(value):
-            return left+(value-xticks[0])*(right-left)/(xticks[-1]-xticks[0])
-
-        def ypixel(value):
-            return bottom-(value-yticks[0])*(bottom-top)/(yticks[-1]-yticks[0])
-
-        for value in xticks:
-            x = xpixel(value)
-            self.create_line(x, top, x, bottom, fill=PLOT_GRID)
-            self.create_text(x, bottom+12, text=f"{value:.4g}", fill=PLOT_TEXT, font=(MONO, 8))
-        for value in yticks:
-            y = ypixel(value)
-            self.create_line(left, y, right, y, fill=PLOT_GRID)
-            self.create_text(left-8, y, text=f"{value:.4g}", anchor="e", fill=PLOT_TEXT, font=(MONO, 8))
-        self.create_line(left, top, left, bottom, right, bottom, fill="#a8bbca")
-        for x, y, color, dash in self.curves:
-            if len(x) > 1:
-                stride = max(1, len(x)//max(1, right-left))
-                if stride > 1:
-                    end = len(y) - len(y)%stride
-                    blocks = y[:end].reshape(-1, stride)
-                    starts = np.arange(len(blocks))*stride
-                    extremes = starts[:, None] + np.column_stack((blocks.argmin(axis=1), blocks.argmax(axis=1)))
-                    indices = np.unique(np.r_[0, extremes.ravel(), np.arange(end, len(y)), len(y)-1])
-                    x, y = x[indices], y[indices]
-                self.create_line(*np.column_stack((xpixel(x), ypixel(y))).ravel(),
-                                 fill=color, dash=dash, width=2)
-            else:
-                u, v = xpixel(x[0]), ypixel(y[0])
-                self.create_oval(u-2, v-2, u+2, v+2, fill=color, outline="")
-        self.create_text(left, 11, text=self.ylabel, anchor="w", fill=PLOT_TEXT, font=(FONT, 9))
-        self.create_text((left+right)/2, height-9, text=self.xlabel, fill=PLOT_TEXT, font=(FONT, 9))
+        self.render(self.curves, self.empty_message)
+        self.canvas.draw()
 
 
 class StudyWindow(tk.Toplevel):
@@ -193,6 +141,9 @@ class StudyWindow(tk.Toplevel):
             menu.bind("<<ComboboxSelected>>", self.chart_changed)
         ttk.Button(chart_options, text=tr("Show all curves"), command=self.show_all).pack(side="right")
         self.plot = OverlayPlot(chart)
+        self.axes_button = ttk.Button(chart_options, text=tr("Axes…"),
+                                      command=lambda: self.plot.edit_axes(self.plot.draw))
+        self.axes_button.pack(side="right", padx=5)
         self.plot.pack(fill="both", expand=True)
 
         table_options = ttk.Frame(data, padding=(1, 5))

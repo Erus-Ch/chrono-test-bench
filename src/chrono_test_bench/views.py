@@ -7,25 +7,12 @@ import numpy as np
 from .i18n import tr
 from .project import quat_rotate
 
+from .plotting import ResponseChart, TEAL
+
 VIEW_BG = "#202b38"
 VIEW_FG = "#c6d6e3"
-PLOT_BG = "#ffffff"
-PLOT_TEXT = "#52677b"
-PLOT_GRID = "#e3eaf0"
-TEAL = "#187289"
 FONT = "Noto Sans CJK SC"
 MONO = "DejaVu Sans Mono"
-
-
-def ticks(low, high, count=5):
-    if high <= low:
-        pad = max(abs(low)*.1, .01)
-        low, high = low-pad, high+pad
-    power = 10 ** math.floor(math.log10((high-low) / count))
-    step = next(n*power for n in (1, 2, 2.5, 5, 10) if n*power >= (high-low)/count)
-    start = math.floor(low/step + 1e-9)
-    stop = math.ceil(high/step - 1e-9)
-    return np.arange(start, stop+1)*step
 
 
 class SpecimenView(tk.Canvas):
@@ -201,72 +188,59 @@ class SpecimenView(tk.Canvas):
         self.create_text(17, 16, text=tr('Orthographic'), fill=VIEW_FG, anchor="w", font=(FONT, 9))
 
 
-class ResultPlot(tk.Canvas):
+class ResultPlot(ResponseChart):
     def __init__(self, owner, seek):
-        super().__init__(owner, background=PLOT_BG, highlightthickness=0, height=155)
+        super().__init__(owner, height=176)
         self.seek = seek
         self.rows = None
         self.index = 0
         self.x_column, self.y_column = 0, 4
-        self.x_label, self.y_label = tr('Time (s)'), tr('End rotation (°)')
+        self.x_label, self.y_label = tr("Time (s)"), tr("End rotation (°)")
         self.trace = None
         self.pending = None
-        self.bind("<Configure>", lambda _: self.schedule())
-        self.bind("<Button-1>", self.click)
-        self.bind("<B1-Motion>", self.click)
+        self.canvas.mpl_connect("button_press_event", self.click)
+        self.canvas.mpl_connect("motion_notify_event", self.drag)
 
     def schedule(self):
         if self.pending is None:
             self.pending = self.after_idle(self.draw)
 
+    def drag(self, event):
+        if event.button == 1:
+            self.click(event)
+
     def click(self, event):
-        if self.trace is not None:
-            nearest = np.argmin(np.sum((self.trace - (event.x, event.y))**2, axis=1))
-            self.seek(int(nearest))
+        if event.inaxes is not self.axes or event.button != 1 or self.trace is None:
+            return
+        x, y = self.trace
+        left, right = self.axes.get_xlim()
+        bottom, top = self.axes.get_ylim()
+        visible = np.flatnonzero((x >= left) & (x <= right) & (y >= bottom) & (y <= top))
+        if len(visible):
+            pixels = self.axes.transData.transform(np.column_stack((x[visible], y[visible])))
+            nearest = np.argmin(np.sum((pixels-(event.x, event.y))**2, axis=1))
+            self.seek(int(visible[nearest]))
+
+    def data_for_plot(self):
+        return self.rows[:, self.x_column], self.rows[:, self.y_column]
 
     def draw(self):
         self.pending = None
-        self.delete("all")
-        w, h = self.winfo_width(), self.winfo_height()
-        a, b = 70, 32
-        c, d = w-19, h-32
+        self.xlabel, self.ylabel = self.x_label, self.y_label
         self.trace = None
-        if c-a < 45 or d-b < 35:
-            return
-        if self.rows is None or not len(self.rows):
-            self.create_text(w/2, h/2-4, text=tr('Run a test or open a result to view the curve'),
-                             fill=PLOT_TEXT, font=(FONT, 10))
-            return
-        x, y = self.rows[:, self.x_column], self.rows[:, self.y_column]
-        xt, yt = ticks(float(min(x)), float(max(x)), 5), ticks(float(min(y)), float(max(y)), 3)
-        project_x = lambda value: a+(value-xt[0])*(c-a)/(xt[-1]-xt[0])
-        project_y = lambda value: d-(value-yt[0])*(d-b)/(yt[-1]-yt[0])
-        for value in yt:
-            p = project_y(value)
-            self.create_line(a, p, c, p, fill=PLOT_GRID)
-            self.create_text(a-8, p, text=f"{value:.4g}", anchor="e", fill=PLOT_TEXT, font=(MONO, 8))
-        for value in xt:
-            p = project_x(value)
-            self.create_line(p, b, p, d, fill=PLOT_GRID)
-            self.create_text(p, d+9, text=f"{value:.4g}", fill=PLOT_TEXT, font=(MONO, 8))
-        self.create_line(a, b, a, d, c, d, fill="#a8bbca")
-        self.create_text(a, 13, text=self.y_label, anchor="w", fill=PLOT_TEXT, font=(FONT, 9))
-        self.create_text((a+c)/2, h-7, text=self.x_label, fill=PLOT_TEXT, font=(FONT, 8))
-        px, py = project_x(x), project_y(y)
-        self.trace = np.column_stack((px, py))
-        if len(x) > 1:
-            points = self.trace
-            # Preserve local extrema and sample order when many points fall in one pixel.
-            stride = max(1, len(points)//max(1, c-a))
-            if stride > 1:
-                last = len(points) - len(points)%stride
-                blocks = py[:last].reshape(-1, stride)
-                starts = np.arange(len(blocks))*stride
-                pair = np.column_stack((blocks.argmin(axis=1), blocks.argmax(axis=1)))
-                extrema = (np.sort(pair, axis=1) + starts[:, None]).ravel()
-                points = points[np.unique(np.r_[0, extrema, np.arange(last, len(points)), len(points)-1])]
-            self.create_line(*points.ravel(), fill=TEAL, width=2)
-        cursor = min(self.index, len(x)-1)
-        cx, cy = self.trace[cursor]
-        self.create_line(cx, b, cx, d, fill="#b9813c", dash=(3, 4))
-        self.create_oval(cx-3.5, cy-3.5, cx+3.5, cy+3.5, fill="#ac773a", outline="#fff")
+        curves = []
+        if self.rows is not None and len(self.rows):
+            x, y = self.data_for_plot()
+            curves.append((x, y, TEAL, ()))
+        samples = self.render(curves, tr("Run a test or open a result to view the curve"))
+        if samples:
+            self.trace = x, y = samples[0]
+            cursor = min(self.index, len(x)-1)
+            cx, cy = x[cursor], y[cursor]
+            left, right = self.axes.get_xlim()
+            bottom, top = self.axes.get_ylim()
+            if left <= cx <= right and bottom <= cy <= top:
+                self.axes.axvline(cx, color="#b9813c", linewidth=1., linestyle="--", zorder=3)
+                self.axes.plot(cx, cy, "o", color="#ac773a", markeredgecolor="white",
+                               markersize=5.5, scalex=False, scaley=False, zorder=4)
+        self.canvas.draw()

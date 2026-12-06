@@ -64,6 +64,10 @@ class StudyWindow(tk.Toplevel):
         self.method = tk.StringVar(value=tr("Response"))
         self.horizontal = {0: tr("Time"), 1: tr("Command"), 2: tr("Axial displacement"),
                            3: tr("Transverse displacement"), 4: tr("End rotation")}
+        if "program" in self.project:
+            for key in ("test.target", "test.preload_N"):
+                self.axes.pop(key, None)
+            del self.horizontal[1]
         default_metric = {"stretch": "Axial displacement", "twist": "End rotation",
                           "bend": "Transverse displacement"}
         self.measure = tk.StringVar(value=tr(default_metric[target["mode"]]))
@@ -175,7 +179,7 @@ class StudyWindow(tk.Toplevel):
 
     def change_mode(self, _event=None):
         convergence = self.mode.get() == tr("Convergence")
-        self.axis_a.set(self.axes[MESH] if convergence else self.axes["test.target"])
+        self.axis_a.set(self.axes[MESH] if convergence else self.axes.get("test.target", self.axes[MESH]))
         self.axis_b.set(self.axes[STEP] if convergence else tr("No second parameter"))
         target = self.project["test"]["target"]
         defaults = list(DEFAULT_GRID.values()) if convergence else [[target, target*1.5] if target else [0, 1], []]
@@ -347,7 +351,7 @@ class StudyWindow(tk.Toplevel):
             return
         column = self.column()
         label, unit = METRICS[column]
-        x = self.x_axis.current()
+        x = next(index for index, label in self.horizontal.items() if label == self.x_axis.get())
         xlabels = (("Time", "s"), ("Command", COMMAND_UNITS[self.project["test"]["control"]]),
                    METRICS[2], METRICS[3], METRICS[4])
         x_label, x_unit = xlabels[x]

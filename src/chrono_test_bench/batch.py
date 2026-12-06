@@ -63,6 +63,8 @@ def make_study(project, axes, cpu_budget, convergence=False):
         raise ValueError("The CPU budget must cover at least one case.")
     if not isinstance(axes, dict) or not 1 <= len(axes) <= 2 or not all(key in AXES for key in axes):
         raise ValueError("Select one or two distinct sweep parameters.")
+    if "program" in project and {"test.target", "test.preload_N"} & axes.keys():
+        raise ValueError("Load programs define their targets and forces in the step table.")
     normalized = {}
     for key, values in axes.items():
         if (not isinstance(values, list) or not values

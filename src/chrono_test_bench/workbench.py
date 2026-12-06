@@ -15,10 +15,14 @@ from tkinter import filedialog, messagebox, ttk
 import numpy as np
 
 from .batch import MANIFEST, beam_example, load_study
+from .program_example import cycle_example
 from .i18n import set_language, tr
 from .project import (AXES, CONTROLS, METRICS, MODES, Results, atomic_write, available_cpus,
                       default_project, default_test, export_csv, initial_pose, load_project,
                       load_results, save_project, save_results, validate_project)
+from .project import run_duration
+from .program import program_schedule, result_stage
+from .program_view import ProgramEditor
 from .views import FONT, MONO, ResultPlot, SpecimenView
 from .study_view import StudyWindow
 
@@ -36,7 +40,8 @@ LANGUAGES = {"en": "English", "zh_CN": "简体中文"}
 class Workbench:
     def __init__(self, root, path=None):
         self.root = root
-        config_home = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home()/".config")
+        default_config = Path.home()/("Library/Application Support" if sys.platform == "darwin" else ".config")
+        config_home = Path(os.environ.get("XDG_CONFIG_HOME") or default_config)
         self.preferences_path = config_home / "chrono-test-bench" / "preferences.json"
         self.language, self.default_threads = self.read_preferences()
         set_language(self.language)
@@ -53,7 +58,7 @@ class Workbench:
         self.status = ""
         self.messages = queue.Queue()
         self.diagnostics = deque(maxlen=50)
-        self.live_rows, self.live_poses = [], []
+        self.live_rows, self.live_poses, self.live_stages = [], [], []
         self.data = None
         self.index = 0
         self.playing = False
@@ -368,6 +373,7 @@ class Workbench:
     def build_menu(self):
         bar = tk.Menu(self.root, bg=PANEL, fg=INK, activebackground=ACTIVE, activeforeground=LINK)
         self.root.config(menu=bar)
+        apple = self.root.tk.call("tk", "windowingsystem") == "aqua"
         commands = {
             tr('File'): [(tr('New project'), self.new_project, "Ctrl+N"), (tr('Open…'), self.open_file, "Ctrl+O"),
                    (tr('Save project'), self.save_dialog, "Ctrl+S"), (tr('Save project as…'), self.save_as, "Ctrl+Shift+S"),
@@ -376,6 +382,7 @@ class Workbench:
             tr('Examples'): [(tr('Rectangular beam · Tension'), lambda: self.open_example("stretch"), ""),
                    (tr('Rectangular beam · Torsion'), lambda: self.open_example("twist"), ""),
                    (tr('Rectangular beam · Bending'), lambda: self.open_example("bend"), ""),
+                   (tr("Rectangular beam · Cyclic torsion"), self.open_cycle_example, ""),
                    (tr("Cantilever convergence · 3 × 3"), lambda: self.open_study(convergence=True, example=True), "")],
             tr('Studies'): [(tr("New parameter sweep…"), self.open_study, ""),
                    (tr("New convergence study…"), lambda: self.open_study(convergence=True), ""),
@@ -387,14 +394,15 @@ class Workbench:
         for label, items in commands.items():
             submenu = tk.Menu(bar, tearoff=False, bg=PANEL, fg=INK, activebackground=ACTIVE)
             for text, command, shortcut in items:
-                submenu.add_command(label=text, command=command, accelerator=shortcut)
+                submenu.add_command(label=text, command=command, accelerator=shortcut.replace("Ctrl+", "Command+") if apple else shortcut)
             bar.add_cascade(label=label, menu=submenu)
             if label == tr('Examples'):
                 self.examples_menu = submenu
         for event, command in (("<Control-n>", self.new_project), ("<Control-o>", self.open_file),
                                ("<Control-s>", self.save_dialog), ("<Control-Shift-S>", self.save_as),
                                ("<F5>", self.run), ("<F6>", self.pause)):
-            self.root.bind(event, lambda _, call=command: call())
+            self.root.bind(event.replace("Control", "Command") if apple else event,
+                           lambda _, call=command: call())
 
     def build_center(self, center):
         head = tk.Frame(center, bg=PANEL)
@@ -417,8 +425,9 @@ class Workbench:
             event.widget, (ttk.Entry, tk.Entry)) else None)
         self.view.pack(fill="both", expand=True)
 
-        timeline = tk.Frame(center, bg=BG)
+        timeline = self.timeline = tk.Frame(center, bg=BG)
         timeline.pack(fill="x")
+        self.program_position = self.label(center, bg=PANEL, fg=LINK, anchor="w", padx=9, pady=4, width=1)
         self.play_button = ttk.Button(timeline, text=tr('▶ Play'), command=self.replay, state="disabled", width=8)
         self.play_button.pack(side="left", padx=(7, 1), pady=5)
         self.previous = ttk.Button(timeline, text="‹", command=lambda: self.seek(self.index-1),
@@ -460,7 +469,8 @@ class Workbench:
     def set_project(self, project, path=None):
         self.data = None
         self.properties_title.set(tr('Properties'))
-        self.live_rows, self.live_poses = [], []
+        self.live_rows, self.live_poses, self.live_stages = [], [], []
+        self.program_position.pack_forget()
         self.replay_times = []
         self.project = validate_project(copy.deepcopy(project))
         self.context.clear()
@@ -553,28 +563,40 @@ class Workbench:
         trial, solve, model = self.tabs
         p = self.project
         mode = p["test"]["mode"]
-        test = self.block(trial, tr(MODES[mode] + ' loading'))
-        _, control = self.input_row(test, "test", "control", tr('Control'),
-                                    mapping={key: description[0] for key, description in CONTROLS[mode].items()})
-        control.bind("<<ComboboxSelected>>", self.control_changed)
-        _, unit = CONTROLS[mode][p["test"]["control"]]
-        self.input_row(test, "test", "target", tr('Target'), unit)
-        if mode == "bend":
-            self.input_row(test, "test", "bend_plane", tr('Bending plane'), mapping={"XZ":tr('XZ plane'),"XY":tr('XY plane')})
-        if mode == "twist":
-            _, axial = self.input_row(test, "test", "axial", tr('Axial constraint'), mapping=AXIAL)
-            axial.bind("<<ComboboxSelected>>", self.axial_changed)
-        if mode == "bend" or (mode == "twist" and p["test"]["axial"] == "force"):
-            self.input_row(test, "test", "preload_N", tr('Concurrent axial force'), "N")
-        note = {"stretch": tr('The fixed end is clamped. The loaded end translates along the specimen axis with its orientation held.'),
-                "twist": tr('The fixed end is clamped. The loaded end rotates about the specimen axis.'),
-                "bend": tr('The loaded end can translate. Positive loading points along +Y or +Z in the selected plane.')}
-        self.label(test, note[mode], fg=MUTED, size=9, wraplength=265,
-                   justify="left", anchor="w").pack(fill="x", pady=(4, 0))
+        program = self.block(trial, tr('Load Program'))
+        if "program" in p:
+            stages = program_schedule(p["program"])
+            summary = tr("{0} scheduled steps · Duration {1:.6g} s").format(len(stages), stages[-1].end)
+            self.label(program, summary, fg=MUTED, anchor="w", size=9).pack(fill="x", pady=(3, 0))
+        editor = ttk.Button(program, text=tr('Edit Program…' if "program" in p else 'Create Program…'),
+                            command=self.edit_program)
+        editor.pack(anchor="w", pady=(4, 0))
+        self.bound_widgets.append((editor, "normal"))
+        if "program" not in p:
+            test = self.block(trial, tr(MODES[mode] + ' loading'))
+            _, control = self.input_row(test, "test", "control", tr('Control'),
+                                        mapping={key: description[0] for key, description in CONTROLS[mode].items()})
+            control.bind("<<ComboboxSelected>>", self.control_changed)
+            _, unit = CONTROLS[mode][p["test"]["control"]]
+            self.input_row(test, "test", "target", tr('Target'), unit)
+            if mode == "bend":
+                self.input_row(test, "test", "bend_plane", tr('Bending plane'),
+                               mapping={"XZ":tr('XZ plane'),"XY":tr('XY plane')})
+            if mode == "twist":
+                _, axial = self.input_row(test, "test", "axial", tr('Axial constraint'), mapping=AXIAL)
+                axial.bind("<<ComboboxSelected>>", self.axial_changed)
+            if mode == "bend" or (mode == "twist" and p["test"]["axial"] == "force"):
+                self.input_row(test, "test", "preload_N", tr('Concurrent axial force'), "N")
+            note = {"stretch": tr('The fixed end is clamped. The loaded end translates along the specimen axis with its orientation held.'),
+                    "twist": tr('The fixed end is clamped. The loaded end rotates about the specimen axis.'),
+                    "bend": tr('The loaded end can translate. Positive loading points along +Y or +Z in the selected plane.')}
+            self.label(test, note[mode], fg=MUTED, size=9, wraplength=265,
+                       justify="left", anchor="w").pack(fill="x", pady=(4, 0))
         timing = self.block(trial, tr('Time control'))
         self.input_row(timing, "solver", "dt_ms", tr('Time step'), "ms")
-        self.input_row(timing, "solver", "ramp_s", tr('Ramp duration'), "s")
-        self.input_row(timing, "solver", "hold_s", tr('Hold duration'), "s")
+        if "program" not in p:
+            self.input_row(timing, "solver", "ramp_s", tr('Ramp duration'), "s")
+            self.input_row(timing, "solver", "hold_s", tr('Hold duration'), "s")
         gravity = self.block(trial, tr('Gravity'))
         self.input_row(gravity, "solver", "gravity", tr('Enable gravity'), boolean=True)
         self.gravity_widgets = [
@@ -648,8 +670,25 @@ class Workbench:
                 self.view.configure_project(p, initial_pose(p))
             self.update_tree()
 
+    def edit_program(self):
+        if self.process:
+            return
+        try:
+            project = self.form()
+        except ValueError as error:
+            self.alert(tr('Check the input values'), error)
+            return
+
+        def apply(edited):
+            self.project = edited
+            self.set_dirty(True)
+            self.refresh_form()
+            self.notebook.select(self.tab_pages[0])
+
+        ProgramEditor(self.root, project, apply)
+
     def set_mode(self, mode):
-        if self.process or mode == self.project["test"]["mode"]:
+        if self.process or "program" in self.project or mode == self.project["test"]["mode"]:
             return
         try:
             p = self.form()
@@ -690,7 +729,10 @@ class Workbench:
     def update_tree(self):
         p = self.project
         for mode, button in self.mode_buttons.items():
-            button.state(["selected"] if mode == p["test"]["mode"] else ["!selected"])
+            if "program" in p:
+                button.state(["disabled", "!selected"])
+            else:
+                button.state(["!disabled", "selected" if mode == p["test"]["mode"] else "!selected"])
         for node in self.tree.get_children():
             self.tree.delete(node)
         tree = self.tree
@@ -701,8 +743,17 @@ class Workbench:
         tree.insert("model", "end", iid="tip_fixture", text=tr('Loaded end'))
         tree.insert("project", "end", iid="load", text=tr('Load case'), open=True)
         mode, control = p["test"]["mode"], p["test"]["control"]
-        tree.insert("load", "end", iid="mode",
-                    text=f"{tr(MODES[mode])} · {tr(CONTROLS[mode][control][0])}")
+        if "program" in p:
+            tree.insert("load", "end", iid="program", text=tr("Load Program"), open=True)
+            for number, step in enumerate(p["program"]["steps"], 1):
+                tree.insert("program", "end", iid=f"step{number}", text=f"{number}  {step['name']}")
+            if "repeat" in p["program"]:
+                repeat = p["program"]["repeat"]
+                tree.insert("program", "end", iid="repeat", text=tr("Repeat {0:g}–{1:g} · {2:g} cycles").format(
+                    repeat["first"], repeat["last"], repeat["count"]))
+        else:
+            tree.insert("load", "end", iid="mode",
+                        text=f"{tr(MODES[mode])} · {tr(CONTROLS[mode][control][0])}")
         tree.insert("load", "end", iid="solver", text=tr('Solver settings'))
         tree.insert("project", "end", iid="results", text=tr('Results'), open=True)
         if self.data:
@@ -723,7 +774,7 @@ class Workbench:
             self.notebook.select(self.tab_pages[2])
             self.viewport_mode.set(tr('Model'))
             self.change_view()
-        elif item in ("load", "mode", "root_fixture", "tip_fixture"):
+        elif item in ("load", "mode", "root_fixture", "tip_fixture", "program", "repeat") or item.startswith("step"):
             self.notebook.select(self.tab_pages[0])
         elif item == "solver":
             self.notebook.select(self.tab_pages[1])
@@ -738,6 +789,10 @@ class Workbench:
     def open_example(self, name):
         if self.allow_switch():
             self.set_project(default_project(name, self.default_threads))
+
+    def open_cycle_example(self):
+        if self.allow_switch():
+            self.set_project(cycle_example(self.default_threads))
 
     def study_available(self):
         if self.process:
@@ -878,10 +933,13 @@ class Workbench:
         self.paused = self.stopping = False
         self.diagnostics.clear()
         self.set_playing(False)
-        self.live_rows, self.live_poses = [], []
+        self.live_rows, self.live_poses, self.live_stages = [], [], []
         self.status = ""
         self.run_started = time.monotonic()
-        self.duration = project["solver"]["ramp_s"] + project["solver"]["hold_s"]
+        self.last_chart_refresh = -float("inf")
+        self.plot.rows = None
+        self.program_position.pack_forget()
+        self.duration = run_duration(project)
         self.viewport_mode.set(tr('Results'))
         self.view.configure_project(project, initial_pose(project))
         self.progress["value"] = 0
@@ -917,7 +975,7 @@ class Workbench:
         self.settings_button.configure(state=enabled)
         self.study_button.configure(state=enabled)
         for button in self.mode_buttons.values():
-            button.configure(state=enabled)
+            button.configure(state="disabled" if running or "program" in self.project else "normal")
         for widget, state in self.bound_widgets:
             widget.configure(state="disabled" if running else state)
         if not running:
@@ -938,6 +996,8 @@ class Workbench:
             self.send("pause" if self.paused else "resume")
             self.pause_button.configure(text=tr('Resume') if self.paused else tr('Pause'))
             self.progress_text.set(tr('Paused') if self.paused else tr('Solving'))
+            if self.paused and self.live_rows:
+                self.display_trace(live=True)
 
     def stop(self):
         if self.process and not self.stopping:
@@ -965,6 +1025,12 @@ class Workbench:
                     self.progress_text.set(tr('Solving'))
                 self.status_text.set(tr('Integrating dynamics in Chrono · {0} CPU threads')
                                      .format(item["threads"]))
+            elif event == "stage":
+                stage = {key: value for key, value in item.items() if key != "event"}
+                self.live_stages.append(stage)
+                message = self.stage_label(stage)
+                self.status_text.set(message)
+                self.diagnostics.append(message)
             elif event in ("finished", "error"):
                 self.status = item.get("status", 'Solver stopped')
                 if event == "error":
@@ -985,11 +1051,11 @@ class Workbench:
         self.process = None
         if self.live_rows:
             self.data = Results(self.run_project, np.asarray(self.live_rows),
-                                np.asarray(self.live_poses), self.status or 'Solver stopped')
+                                np.asarray(self.live_poses), self.status or 'Solver stopped', self.live_stages)
             self.replay_times = self.data.rows[:, 0]
         elif self.data is not None:
             self.view.configure_project(self.data.project, initial_pose(self.data.project))
-        self.live_rows, self.live_poses = [], []
+        self.live_rows, self.live_poses, self.live_stages = [], [], []
         self.set_running(False)
         self.display_trace()
         if self.data is not None:
@@ -1012,20 +1078,26 @@ class Workbench:
         metrics = METRICS.copy()
         if not self.process and self.data:
             metrics = {index: value for index, value in metrics.items() if index < self.data.rows.shape[1]}
-        if control in ("displacement", "angle"):
+        if "program" not in p and control in ("displacement", "angle"):
             metrics[5 if control == "displacement" else 6] = (
                 tr('Actuator force') if control == "displacement" else tr('Actuator moment'),
                 "N" if control == "displacement" else "N·m")
         metrics = {index: (tr(label), unit) for index, (label, unit) in metrics.items()}
         self.metric_table = metrics
+        choices = [tr("Time"), tr("Load response")]
+        if "program" in p:
+            choices = [tr("Time"), *(tr(METRICS[index][0]) for index in (2, 3, 4))]
+        self.x_menu["values"] = choices
+        if self.x_menu.get() not in choices:
+            self.x_menu.current(0)
         labels = [label for label, _ in metrics.values()]
         default = {"displacement": 5, "angle": 6, "force": (2 if mode == "stretch" else 3),
                    "moment": 4}[control]
         current = self.y_menu.get()
         self.y_menu["values"] = labels
-        if current not in labels or getattr(self, "last_curve", None) != (mode, control):
+        if current not in labels or getattr(self, "last_curve", None) != (mode, control, "program" in p):
             self.y_menu.set(metrics[default][0])
-        self.last_curve = mode, control
+        self.last_curve = mode, control, "program" in p
         self.plot_settings()
 
     def plot_settings(self, _=None):
@@ -1034,33 +1106,66 @@ class Workbench:
                 self.plot.y_column = index
                 self.plot.y_label = label + (f" ({unit})" if unit else "")
                 break
-        self.plot.x_column = 0 if self.x_menu.current() == 0 else 1
-        p = self.run_project if self.process else (self.data.project if self.data else self.project)
-        test = p["test"]
-        label, unit = CONTROLS[test["mode"]][test["control"]]
-        self.plot.x_label = tr('Time (s)') if self.plot.x_column == 0 else tr('Command · {0} ({1})').format(tr(label), unit)
+        choice = self.x_menu.get()
+        response = {tr(METRICS[index][0]): index for index in (2, 3, 4)}
+        self.plot.x_column = response.get(choice, 1 if choice == tr("Load response") else 0)
+        if self.plot.x_column == 0:
+            self.plot.x_label = tr("Time (s)")
+        elif self.plot.x_column == 1:
+            p = self.run_project if self.process else (self.data.project if self.data else self.project)
+            test = p["test"]
+            label, unit = CONTROLS[test["mode"]][test["control"]]
+            self.plot.x_label = tr('Command · {0} ({1})').format(tr(label), unit)
+        else:
+            label, unit = METRICS[self.plot.x_column]
+            self.plot.x_label = f"{tr(label)} ({unit})"
         self.plot.schedule()
 
     def display_trace(self, live=False):
-        self.metric_options()
-        rows = np.asarray(self.live_rows) if live else self.data.rows if self.data else None
-        self.plot.rows = rows
-        if live and len(rows):
+        if live:
             self.view.set_states(np.asarray(self.live_poses[-1]))
-            self.plot.index = len(rows)-1
-            self.render_telemetry(rows[-1], self.duration)
-        elif rows is not None:
+            self.render_telemetry(self.live_rows[-1], self.duration)
+            now = time.monotonic()
+            if self.paused or now-self.last_chart_refresh >= .1:
+                self.last_chart_refresh = now
+                self.plot.rows = np.asarray(self.live_rows)
+                self.plot.index = len(self.live_rows)-1
+                self.plot.schedule()
+            return
+        self.metric_options()
+        rows = self.data.rows if self.data else None
+        self.plot.rows = rows
+        if rows is not None:
             self.slider.configure(to=max(1, len(rows)-1))
         else:
             self.sample_label.set("— / — s")
             self.sample_values.set("")
-        self.set_replay_widgets(rows is not None and not live)
+        self.set_replay_widgets(rows is not None)
         self.plot.schedule()
+
+    def stage_label(self, stage):
+        text = tr("Step {0} · {1}").format(stage["step"], stage["phase"])
+        if stage["cycles"] > 1:
+            text += tr(" · Cycle {0}/{1}").format(stage["cycle"], stage["cycles"])
+        return text
 
     def render_telemetry(self, row, total):
         self.sample_label.set(f"{row[0]:.3f} / {total:.3f} s")
         p = self.run_project if self.process else (self.data.project if self.data else self.project)
         control, mode = p["test"]["control"], p["test"]["mode"]
+        phase = ""
+        if "program" in p:
+            stages = self.live_stages if self.process else self.data.stages
+            stage = result_stage(stages, row[0])
+            if stage:
+                control, mode = stage["control"], stage["mode"]
+                phase = self.stage_label(stage)
+        if phase:
+            self.program_position.configure(text=phase)
+            if not self.program_position.winfo_manager():
+                self.program_position.pack(fill="x", before=self.timeline)
+        else:
+            self.program_position.pack_forget()
         if mode == "stretch":
             value = f"{row[2]:.4g} mm   ·   {row[5]:.4g} N"
         elif control == "force":

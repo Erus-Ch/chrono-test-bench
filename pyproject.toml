@@ -4,15 +4,16 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "chrono-test-bench"
-version = "0.2.1"
+version = "0.3.0"
 description = "A native desktop workbench for beam tension, torsion, and bending with Project Chrono"
 readme = "README.md"
 requires-python = ">=3.11"
-dependencies = ["numpy>=1.26,<3", "matplotlib>=3.8,<4"]
+dependencies = ["numpy>=1.26,<3", "matplotlib>=3.8,<4", "pillow>=10"]
 keywords = ["project-chrono", "fea", "beam", "tension", "torsion", "bending"]
 classifiers = [
   "Development Status :: 3 - Alpha",
-  "Environment :: X11 Applications",
+  "Operating System :: MacOS :: MacOS X",
+  "Operating System :: POSIX :: Linux",
   "Intended Audience :: Science/Research",
   "Programming Language :: Python :: 3",
   "Topic :: Scientific/Engineering :: Physics",

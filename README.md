@@ -4,7 +4,7 @@ Chrono Test Bench is a native desktop application for tension, torsion, and bend
 
 ## Install
 
-The release was verified on Linux x86-64 with Python 3.12 and PyChrono 9.0.1. Conda installs the native solver and Tk. The wheel installs the application.
+The installation below targets Linux x86-64 and Apple Silicon macOS (arm64) with Python 3.12 and PyChrono 9.0.1. Use a native arm64 Conda or Miniforge installation on Apple Silicon. The published Conda setup uses Project Chrono's arm64 build on macOS. An Intel Mac would need a separately built PyChrono solver.
 
 1. Download `environment.yml` from this repository and the wheel from [GitHub Releases](https://github.com/Erus-Ch/chrono-test-bench/releases).
 2. In the directory containing both files, run:
@@ -12,11 +12,13 @@ The release was verified on Linux x86-64 with Python 3.12 and PyChrono 9.0.1. Co
    ```sh
    conda env create -f environment.yml
    conda activate chrono-test-bench
-   python -m pip install ./chrono_test_bench-0.2.1-py3-none-any.whl
+   python -m pip install ./chrono_test_bench-0.3.0-py3-none-any.whl
    chrono-test-bench
    ```
 
 To install from a local clone, run `python -m pip install .` in that environment. PyChrono is distributed separately. [PyChrono installation guide](https://api.projectchrono.org/9.0.0/pychrono_installation.html)
+
+On macOS, launch from Terminal in the desktop session. This opens a native Tk window. Use Command for the file shortcuts and a two-finger click or Control-click to pan the 3D view.
 
 ## Run a test
 
@@ -31,6 +33,16 @@ Choose a rectangular-beam example from **Examples** or open a `.chrono.json` pro
 Use **Run** (F5) to solve, **Pause** (F6) to pause or resume, and **Stop** to retain the samples collected so far. Drag the 3D view to orbit, right-drag to pan, scroll to zoom, or press Home to fit. The timeline and curve cursor select the same result frame. Save the project for repeat runs. Export NPZ for replay and CSV for analysis.
 
 In **Axes…**, the horizontal and vertical axes each have **Linear** and **Log** scales and an **Auto** or **Manual** range. Enter manual limits in the displayed units. **Reset axes** restores the defaults, then **Apply** updates the plot. A log axis skips nonpositive points and leaves gaps where they occur. The same controls are available on parameter-study overlays. [Matplotlib log scales](https://matplotlib.org/stable/gallery/scales/log_demo.html)
+
+## Load programs
+
+Use **Load case → Create Program…** to edit a table of ramp and hold steps. Each ramp has a duration, load mode, control and target. A hold continues the preceding drive and boundary conditions. **Repeat Block** runs the selected consecutive steps for the specified total number of cycles. Steps outside that range execute once.
+
+The whole program runs in one Chrono system with continuous simulation time and specimen state. Within a fixture setup, motion targets use the same reference. When the fixture changes, the current pose is its reference. **Examples → Rectangular beam · Cyclic torsion** sets a small tensile extension before three forward and reverse twisting cycles.
+
+Project files store the step table. Replay identifies the step and cycle, and the program's CSV adds a per-row command unit. Program plots use time, displacement or measured rotation as the horizontal axis. Mesh, time step and material sweeps are available for programs. Program targets and concurrent axial forces are set in the table.
+
+The 3D beam view uses an antialiased surface. Replay updates the chart cursor independently of the curve, and live curve redraws run at up to 10 Hz while the solver retains the requested samples.
 
 ## Parameter studies
 
@@ -52,7 +64,7 @@ chrono-test-bench run beam.chrono.json --output beam.npz --csv beam.csv
 chrono-test-bench gui beam.npz
 ```
 
-The example command also accepts `stretch` and `twist`. The CPU thread count and all load settings travel with the project and the NPZ export.
+The example command also accepts `stretch`, `twist` and `cycle`. The CPU thread count and all load settings travel with the project and the NPZ export.
 
 ```sh
 chrono-test-bench sweep beam.chrono.json --param test.target=10,15,20 --output angle-sweep --cpu-budget 2
@@ -82,4 +94,4 @@ In the Conda environment, install the application and run:
 python -m unittest discover -s tests -v
 ```
 
-The checks cover file round trips, invalid input, installed command behavior, sweep planning and retry, comparison references, and solver checks for all three loading modes. Solver checks are skipped when PyChrono is unavailable. The [v0.2 cantilever verification](docs/validation-v0.2.0.md) records the complete 3 × 3 outcome.
+The checks cover file round trips, invalid input, installed command behavior, sweep planning and retry, comparison references, and solver checks for all three loading modes and cyclic programs. Solver checks are skipped when PyChrono is unavailable. Set `CHRONO_GUI_TEST=1` in a desktop session to include the native-window, worker and playback check. The [v0.2 cantilever verification](docs/validation-v0.2.0.md) records the complete 3 × 3 outcome.

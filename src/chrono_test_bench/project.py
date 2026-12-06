@@ -1,15 +1,17 @@
 """Project files and numerical data shared by the desktop and the solver."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from zipfile import BadZipFile, ZipFile
 import csv
 import json
+import math
 import os
 import tempfile
 
 import numpy as np
 
 from .i18n import tr
+from .program import program_schedule, result_stage
 
 FORMAT = "chrono-workbench/1"
 LEGACY_RESULT_FORMAT = "chrono-workbench-results/1"
@@ -58,6 +60,12 @@ def default_test(mode):
             "bend_plane": "XZ", "axial": "fixed", "preload_N": 0.0}
 
 
+def run_duration(project):
+    if "program" in project:
+        return program_schedule(project["program"])[-1].end
+    return project["solver"]["ramp_s"] + project["solver"]["hold_s"]
+
+
 def atomic_write(path, write, binary=False):
     path = Path(path)
     mode = "wb" if binary else "w"
@@ -83,6 +91,47 @@ def enum(owner, key, options):
         raise ValueError(tr('Invalid option for {0}.').format(key))
 
 
+def validate_drive(test):
+    enum(test, "mode", MODES)
+    enum(test, "control", CONTROLS[test["mode"]])
+    enum(test, "bend_plane", ("XZ", "XY"))
+    enum(test, "axial", ("fixed", "force"))
+    number(test, "preload_N", 0, 1e7)
+    limit = 3600 if test["control"] == "angle" else 1e8
+    number(test, "target", -limit, limit)
+
+
+def validate_program(program, dt, span_mm):
+    steps = program["steps"]
+    if not isinstance(steps, list) or not 1 <= len(steps) <= 200:
+        raise ValueError(tr("Enter between 1 and 200 program steps."))
+    for index, step in enumerate(steps, 1):
+        try:
+            if not isinstance(step["name"], str) or not step["name"].strip() or len(step["name"]) > 80:
+                raise ValueError(tr("Enter a step name of 1 to 80 characters."))
+            enum(step, "transition", ("ramp", "hold"))
+            number(step, "duration_s", dt, 3600)
+            if step["transition"] == "ramp":
+                validate_drive(step)
+                if index == 1 and step["control"] == "displacement" and step["target"] <= -span_mm:
+                    raise ValueError(tr("The displacement target moves the loaded end past the fixed end."))
+            elif index == 1:
+                raise ValueError(tr("The first step must be a ramp."))
+        except (KeyError, TypeError, ValueError) as error:
+            raise ValueError(tr("Step {0} · {1}").format(index, error)) from error
+    if "repeat" in program:
+        repeat = program["repeat"]
+        number(repeat, "first", 1, len(steps), integer=True)
+        number(repeat, "last", repeat["first"], len(steps), integer=True)
+        number(repeat, "count", 2, 1000, integer=True)
+        if steps[int(repeat["first"])-1]["transition"] != "ramp":
+            raise ValueError(tr("A repeat block must start with a ramp."))
+        visits = len(steps) + (repeat["count"]-1) * (repeat["last"]-repeat["first"]+1)
+        if visits > 5000:
+            raise ValueError(tr("More than 5,000 scheduled steps. Reduce the number of repeats."))
+    return program_schedule(program)
+
+
 def validate_project(project):
     try:
         if project.get("format") != FORMAT:
@@ -93,13 +142,7 @@ def validate_project(project):
         test, solver = project["test"], project["solver"]
         solver.setdefault("cpu_threads", 1)
         number(solver, "cpu_threads", 1, 1024, integer=True)
-        enum(test, "mode", MODES)
-        enum(test, "control", CONTROLS[test["mode"]])
-        enum(test, "bend_plane", ("XZ", "XY"))
-        enum(test, "axial", ("fixed", "force"))
-        number(test, "preload_N", 0, 1e7)
-        limit = 3600 if test["control"] == "angle" else 1e8
-        number(test, "target", -limit, limit)
+        validate_drive(test)
         if not isinstance(solver["gravity"], bool):
             raise ValueError(tr('Gravity must be enabled or disabled.'))
         enum(solver, "gravity_axis", AXES)
@@ -109,13 +152,6 @@ def validate_project(project):
                                ("hold_s", 0, 3600), ("samples_hz", 1, 200),
                                ("gravity_ms2", 0, 1000), ("iterations", 10, 2000)):
             number(solver, key, low, high, key == "iterations")
-        duration = solver["ramp_s"] + solver["hold_s"]
-        if duration * 1000 / solver["dt_ms"] > 5_000_000:
-            raise ValueError(tr('More than 5 million integration steps. Shorten the test or increase the time step.'))
-        if duration * solver["samples_hz"] > 24_000:
-            raise ValueError(tr('More than 24,000 result frames. Reduce the sample rate or shorten the test.'))
-        if solver["dt_ms"] > 1000 * solver["ramp_s"]:
-            raise ValueError(tr('Time step cannot exceed the ramp duration.'))
         beam = project["beam"]
         for key, low, high in (("length_mm", .01, 1e6), ("width_mm", .001, 1e5),
                                ("height_mm", .001, 1e5), ("elements", 2, 150),
@@ -124,10 +160,24 @@ def validate_project(project):
             number(beam, key, low, high, key == "elements")
         span_mm = beam["length_mm"]
         count = int(beam["elements"]) + 1
-        if (2 + duration * solver["samples_hz"]) * count > 1_000_000:
+        dt = solver["dt_ms"] / 1000
+        if "program" in project:
+            stages = validate_program(project["program"], dt, span_mm)
+            steps = sum(math.ceil((stage.end-stage.start)/dt-1e-10) for stage in stages)
+            frames = 1 + len(stages) + stages[-1].end * solver["samples_hz"]
+        else:
+            duration = run_duration(project)
+            steps, frames = duration/dt, 2 + duration * solver["samples_hz"]
+            if dt > solver["ramp_s"]:
+                raise ValueError(tr('Time step cannot exceed the ramp duration.'))
+            if test["control"] == "displacement" and test["target"] <= -span_mm:
+                raise ValueError(tr('The displacement target moves the loaded end past the fixed end.'))
+        if steps > 5_000_000:
+            raise ValueError(tr('More than 5 million integration steps. Shorten the test or increase the time step.'))
+        if frames > 24_000:
+            raise ValueError(tr('More than 24,000 result frames. Reduce the sample rate or shorten the test.'))
+        if frames * count > 1_000_000:
             raise ValueError(tr('More than one million poses. Reduce the result sample rate.'))
-        if test["control"] == "displacement" and test["target"] <= -span_mm:
-            raise ValueError(tr('The displacement target moves the loaded end past the fixed end.'))
     except (AttributeError, KeyError, TypeError) as error:
         raise ValueError(tr('A required project field is missing or invalid ({0}).').format(error)) from error
     return project
@@ -162,6 +212,7 @@ class Results:
     rows: np.ndarray
     poses: np.ndarray
     status: str = 'Completed'
+    stages: list[dict] = field(default_factory=list)
 
     def validate(self):
         validate_project(self.project)
@@ -172,6 +223,18 @@ class Results:
                 or self.rows[0, 0] < 0 or (np.diff(self.rows[:, 0]) <= 0).any()
                 or not np.allclose(np.linalg.norm(self.poses[..., 3:], axis=-1), 1, atol=2e-4)):
             raise ValueError(tr('Invalid result times, samples or specimen poses.'))
+        if "program" in self.project:
+            plan = program_schedule(self.project["program"])
+            if not isinstance(self.stages, list) or len(self.stages) > len(plan):
+                raise ValueError(tr("Invalid load-program stages in result file."))
+            for event, stage in zip(self.stages, plan):
+                expected = dict(time_s=stage.start, step=stage.number, phase=stage.step["name"],
+                                cycle=stage.cycle, cycles=stage.cycles, mode=stage.drive["mode"],
+                                control=stage.drive["control"])
+                if (not isinstance(event, dict) or any(event.get(key) != value for key, value in expected.items())
+                        or not isinstance(event.get("span_mm"), (int, float))
+                        or not math.isfinite(event["span_mm"]) or stage.start > self.rows[-1, 0]+1e-10):
+                    raise ValueError(tr("Invalid load-program stages in result file."))
         return self
 
 
@@ -181,7 +244,8 @@ def save_results(path, results):
     result_format = RESULT_FORMAT if results.rows.shape[1] == len(COLUMNS) else LEGACY_RESULT_FORMAT
     atomic_write(path, lambda stream: np.savez_compressed(
         stream, format=result_format, project=project, status=results.status,
-        samples=results.rows, poses=results.poses), binary=True)
+        samples=results.rows, poses=results.poses,
+        stages=json.dumps(results.stages, allow_nan=False)), binary=True)
 
 
 def read_results(path, include_poses=True):
@@ -207,7 +271,8 @@ def read_results(path, include_poses=True):
                     raise ValueError(tr('Invalid result times, samples or specimen poses.'))
                 if not include_poses:
                     return project, rows
-                result = Results(project, rows, data["poses"], str(data["status"]))
+                stages = json.loads(str(data["stages"])) if "stages" in data.files else []
+                result = Results(project, rows, data["poses"], str(data["status"]), stages)
     except (BadZipFile, EOFError) as error:
         raise ValueError(tr('The result file is incomplete or damaged.')) from error
     return result.validate()
@@ -225,7 +290,17 @@ def export_csv(path, results):
 
     def write_csv(stream):
         writer = csv.writer(stream)
-        writer.writerow(columns)
-        writer.writerows(results.rows)
+        if "program" not in results.project:
+            writer.writerow(columns)
+            writer.writerows(results.rows)
+            return
+        fields_stage = ("step", "cycle", "phase", "mode", "control")
+        writer.writerow((*fields, *fields_stage, "command_unit"))
+        for row in results.rows:
+            stage = result_stage(results.stages, row[0])
+            if stage:
+                writer.writerow((*row, *(stage[key] for key in fields_stage), COMMAND_UNITS[stage["control"]]))
+            else:
+                writer.writerow((*row, *("" for _ in range(len(fields_stage)+1))))
 
     atomic_write(path, write_csv)

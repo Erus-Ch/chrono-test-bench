@@ -7,5 +7,6 @@ dependencies:
   - pychrono=9.0.1
   - "numpy>=1.26,<3"
   - "matplotlib-base>=3.8,<4"
+  - "pillow>=10"
   - pip
   - tk

@@ -7,6 +7,7 @@ import time
 
 from .batch import DEFAULT_GRID, MESH, STEP, BatchRunner, beam_example, create_study, make_study, values_from_text
 from .project import MODES, available_cpus, default_project, export_csv, load_project, save_project, save_results
+from .program_example import cycle_example
 
 
 def run_project(args):
@@ -70,7 +71,7 @@ def main(argv=None):
     gui = subparsers.add_parser("gui", help="Open the native window")
     gui.add_argument("path", type=Path, nargs="?", help="Project or results file")
     example = subparsers.add_parser("example", help="Write a generic demonstration project")
-    example.add_argument("mode", choices=MODES)
+    example.add_argument("mode", choices=(*MODES, "cycle"))
     example.add_argument("output", type=Path)
     run = subparsers.add_parser("run", help="Solve a project without a display")
     run.add_argument("project", type=Path)
@@ -92,7 +93,8 @@ def main(argv=None):
 
     try:
         if args.command == "example":
-            save_project(args.output, default_project(args.mode))
+            project = cycle_example() if args.mode == "cycle" else default_project(args.mode)
+            save_project(args.output, project)
             return 0
         if args.command == "run":
             return run_project(args)

@@ -13,7 +13,8 @@ import numpy as np
 import pychrono as ch
 
 from .i18n import tr
-from .project import AXES, Results, available_cpus, initial_pose, validate_project
+from .program import program_schedule
+from .project import AXES, Results, available_cpus, initial_pose, run_duration, validate_project
 
 V = ch.ChVector3d
 
@@ -68,14 +69,10 @@ class Simulation:
                              .format(available_cpus()))
         self.start = initial_pose(project)
         self.axis = unit(self.start[-1, :3] - self.start[0, :3])
-        ref = np.eye(3)[2 if self.test["bend_plane"] == "XZ" else 1]
-        if abs(self.axis @ ref) > .99:
-            ref = np.eye(3)[np.argmin(np.abs(self.axis))]
-        self.transverse = unit(ref - (self.axis @ ref) * self.axis)
-        self.bend_axis = np.cross(self.axis, self.transverse)
-        self.direction = self.bend_axis if self.test["mode"] == "bend" else self.axis
-        self.force_direction = self.transverse if self.test["mode"] == "bend" else self.axis
-        self.motor = None
+        self.program = program_schedule(project["program"]) if "program" in project else []
+        self.active_stage = None
+        self.motor = self.guide = None
+        self.set_directions()
         self.command = ch.ChFunctionPoly345(self.to_si(self.test["target"]), self.settings["ramp_s"])
         self.setup_beam()
         self.system.SetNumThreads(threads, threads, threads)
@@ -86,9 +83,76 @@ class Simulation:
         self.gravity = (AXES[self.settings["gravity_axis"]] * self.settings["gravity_ms2"]
                         if self.settings["gravity"] else np.zeros(3))
         self.system.SetGravitationalAcceleration(V(0, 0, 0))
-        self.make_fixture()
         self.initial_rotation = ch.ChQuaterniond(*self.start[-1, 3:])
-        self.system.Setup()
+        if self.program:
+            self.begin_stage(self.program[0])
+        else:
+            self.make_fixture()
+            self.system.Setup()
+
+    def set_directions(self):
+        ref = np.eye(3)[2 if self.test["bend_plane"] == "XZ" else 1]
+        if abs(self.axis @ ref) > .99:
+            ref = np.eye(3)[np.argmin(np.abs(self.axis))]
+        self.transverse = unit(ref - (self.axis @ ref) * self.axis)
+        self.bend_axis = np.cross(self.axis, self.transverse)
+        self.direction = self.bend_axis if self.test["mode"] == "bend" else self.axis
+        self.force_direction = self.transverse if self.test["mode"] == "bend" else self.axis
+
+    @staticmethod
+    def fixture_key(drive):
+        mode = drive["mode"]
+        return (mode, drive["control"], drive["axial"] if mode == "twist" else None,
+                drive["bend_plane"] if mode == "bend" else None)
+
+    @staticmethod
+    def independent_force(drive):
+        if drive["mode"] == "bend" or drive["mode"] == "twist" and drive["axial"] == "force":
+            return drive["preload_N"]
+        return 0.
+
+    def begin_stage(self, stage):
+        previous = self.active_stage
+        self.active_stage = stage
+        continuous = previous is not None and self.fixture_key(previous.drive) == self.fixture_key(stage.drive)
+        prior_command = self.command.GetVal(stage.start) if continuous else 0.
+        prior_axial = self.stage_axial_target if continuous else 0.
+        self.test = stage.drive
+        self.set_directions()
+        target = self.to_si(self.test["target"])
+        duration = stage.end-stage.start
+        if self.test["control"] == "displacement":
+            if not continuous:
+                self.displacement_span = self.current_span()
+            if target <= -self.displacement_span:
+                message = tr("The displacement target moves the loaded end past the fixed end.")
+                raise ValueError(tr("Step {0} · {1}").format(stage.number, message))
+        self.stage_axial_target = self.independent_force(self.test)
+        self.stage_axial_start = prior_axial
+        if stage.step["transition"] == "hold":
+            self.command = ch.ChFunctionConst(target)
+            self.stage_axial_ramp = ch.ChFunctionConst(0.)
+        else:
+            sequence = ch.ChFunctionSequence()
+            if stage.start:
+                sequence.InsertFunct(ch.ChFunctionConst(prior_command), stage.start)
+            sequence.InsertFunct(ch.ChFunctionPoly345(target-prior_command, duration), duration, 1., True)
+            sequence.InsertFunct(ch.ChFunctionConst(target), self.settings["dt_ms"]/1000)
+            self.command = sequence
+            self.stage_axial_ramp = ch.ChFunctionPoly345(self.stage_axial_target-prior_axial, duration)
+        if not continuous:
+            for link in (self.motor, self.guide):
+                if link is not None:
+                    self.system.RemoveLink(link)
+            self.motor = self.guide = None
+            self.initial_rotation = ch.ChQuaterniond(*pose(self.tip)[3:])
+            self.make_fixture()
+            self.system.Setup()
+        elif self.motor is not None:
+            self.motor.SetMotorFunction(self.command)
+
+    def current_span(self):
+        return float((array(self.tip.GetPos())-array(self.base.GetPos())) @ self.axis)
 
     def to_si(self, value):
         if self.test["control"] == "angle":
@@ -191,46 +255,61 @@ class Simulation:
             raise RuntimeError(tr('The solution became nonfinite at t = {0:.5f} s.').format(time))
         return row, states
 
-    def run(self, emit, checkpoint=lambda: True):
+    def step_times(self, dt, duration):
+        start = 0.
+        boundaries = ((stage, stage.end) for stage in self.program) if self.program else ((None, duration),)
+        for stage, end in boundaries:
+            count = math.ceil((end-start)/dt-1e-10)
+            for i in range(1, count+1):
+                yield stage, end if i == count else start+i*dt
+            start = end
+
+    def run(self, emit, checkpoint=lambda: True, on_stage=None):
+        def stage_event(stage):
+            if on_stage is not None:
+                on_stage(dict(time_s=stage.start, phase=stage.step["name"], span_mm=self.current_span()*1000,
+                              step=stage.number, cycle=stage.cycle, cycles=stage.cycles,
+                              mode=stage.drive["mode"], control=stage.drive["control"]))
+
         dt = self.settings["dt_ms"]/1000
-        duration = self.settings["ramp_s"] + self.settings["hold_s"]
+        duration = run_duration(self.project)
         hz = self.settings["samples_hz"]
-        direction, load_mode = self.force_direction, self.test["control"]
-        is_force, is_moment = load_mode == "force", load_mode == "moment"
-        use_preload = (self.test["mode"] == "bend" or
-                       (self.test["mode"] == "twist" and self.test["axial"] == "force"))
-        fraction = ch.ChFunctionPoly345(1., self.settings["ramp_s"])
+        ramp = self.program[0].end if self.program else self.settings["ramp_s"]
+        fraction = ch.ChFunctionPoly345(1., ramp)
         last_sample, next_sample = 0., 1/hz
-        zero = self.sample(0.)
-        emit(*zero)
-        steps = math.ceil(duration / dt - 1e-10)
-        for index in range(1, steps + 1):
-            if not checkpoint():
-                time = self.system.GetChTime()
-                if time > last_sample + 1e-12:
-                    snapshot = self.sample(time)
-                    emit(*snapshot)
-                return 'Stopped'
+        snapshot = self.sample(0.)
+        emit(*snapshot)
+        if self.active_stage:
+            stage_event(self.active_stage)
+        for stage, time in self.step_times(dt, duration):
             previous_time = self.system.GetChTime()
-            time = min(index * dt, duration)
+            if not checkpoint():
+                if previous_time > last_sample + 1e-12:
+                    emit(*self.sample(previous_time))
+                return 'Stopped'
+            if stage and stage is not self.active_stage:
+                self.begin_stage(stage)
+                stage_event(stage)
             load_fraction = fraction.GetVal(time)
-            self.system.SetGravitationalAcceleration(V(*(load_fraction * self.gravity)))
+            self.system.SetGravitationalAcceleration(V(*(load_fraction*self.gravity)))
             commanded = self.command.GetVal(time)
+            load_mode = self.test["control"]
+            if stage:
+                axial = self.stage_axial_start + self.stage_axial_ramp.GetVal(time-stage.start)
+            else:
+                axial = self.independent_force(self.test)*load_fraction
+            force = axial*self.axis
+            if load_mode == "force":
+                force += commanded*self.force_direction
             for body, accumulator in self.accumulators:
                 body.EmptyAccumulator(accumulator)
-                force = np.zeros(3)
-                if body is self.tip:
-                    if use_preload:
-                        force += self.axis * self.test["preload_N"] * load_fraction
-                    if is_force:
-                        force += commanded * direction
-                    if is_moment:
-                        body.AccumulateTorque(accumulator, V(*(commanded * self.direction)), False)
+                if load_mode == "moment":
+                    body.AccumulateTorque(accumulator, V(*(commanded*self.direction)), False)
                 body.AccumulateForce(accumulator, V(*force), body.GetPos(), False)
             step_ok = self.system.DoStepDynamics(time-previous_time)
             if step_ok is not None and not step_ok:
                 raise RuntimeError(tr('Chrono integration failed at t = {0:.5f} s.').format(time))
-            sample_due = time + 1e-12 >= next_sample or index == steps
+            sample_due = time+1e-12 >= next_sample or time == duration or stage and time == stage.end
             if sample_due:
                 snapshot = self.sample(time)
                 emit(*snapshot)
@@ -238,7 +317,7 @@ class Simulation:
                 next_sample = (math.floor(time*hz + 1e-10) + 1)/hz
         row, _ = snapshot
         if load_mode in ("angle", "displacement"):
-            measured = row[4 if load_mode == "angle" else 2]
+            measured = row[4] if load_mode == "angle" else self.from_si(self.motor.GetMotorPos())
             tolerance = (0.25 if load_mode == "angle" else 0.02) + .02*abs(row[1])
             if abs(measured-row[1]) > tolerance:
                 return tr('Completed with tracking error: {0:.4g}').format(abs(measured - row[1]))
@@ -247,14 +326,14 @@ class Simulation:
 
 def solve_project(project):
     simulation = Simulation(project)
-    rows, poses = [], []
+    rows, poses, stages = [], [], []
 
     def record(row, pose):
         rows.append(row)
         poses.append(pose)
 
-    status = simulation.run(record)
-    return Results(simulation.project, np.asarray(rows), np.asarray(poses), status)
+    status = simulation.run(record, on_stage=stages.append)
+    return Results(simulation.project, np.asarray(rows), np.asarray(poses), status, stages)
 
 
 def worker():
@@ -288,7 +367,8 @@ def worker():
 
         sim = Simulation(project)
         send("ready", version=engine_version(), threads=sim.system.GetNumThreadsChrono())
-        status = sim.run(lambda row, states: send("sample", row=row, pose=states.tolist()), checkpoint)
+        status = sim.run(lambda row, states: send("sample", row=row, pose=states.tolist()),
+                         checkpoint, lambda stage: send("stage", **stage))
         send("finished", status=status)
         return 0
     except Exception as error:

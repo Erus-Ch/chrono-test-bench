@@ -1,0 +1,10 @@
+name: chrono-test-bench
+channels:
+  - projectchrono
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pychrono=9.0.1
+  - "numpy>=1.26,<3"
+  - pip
+  - tk

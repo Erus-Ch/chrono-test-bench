@@ -180,7 +180,10 @@ class Simulation:
         builder = fea.ChBuilderBeamEuler()
         builder.BuildBeam(self.mesh, section, int(beam["elements"]),
                           V(0, 0, 0), V(beam["length_mm"]/1000, 0, 0), V(0, 1, 0))
-        self.nodes = list(builder.GetLastBeamNodes())
+        # Index the SWIG vector so its C++ iterator does not throw at exhaustion
+        # on the Apple Silicon PyChrono build.
+        nodes = builder.GetLastBeamNodes()
+        self.nodes = [nodes[index] for index in range(len(nodes))]
         self.mesh.SetAutomaticGravity(self.settings["gravity"])
         self.system.Add(self.mesh)
         self.base = ch.ChBody()
